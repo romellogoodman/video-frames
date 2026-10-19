@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { openVideo, withVideo, grabThumb, meanDiff } from "./video";
-import { exportGif, exportMp4 } from "./exporters";
+import { exportGif, exportMp4, exportWebm, exportPngZip } from "./exporters";
 
 // All app state lives here. The UI and the window.vf scripting API both call
 // these actions, so anything a person can do, a script can do too.
@@ -30,7 +30,7 @@ const initial = {
   crop: "original",
   playback: "loop", // loop | pingpong | reverse
   repeat: 0, // GIF: 0 forever, -1 once, n times
-  exportFormat: "gif",
+  exportFormat: "gif", // gif | mp4 | webm | png (a zip of PNGs)
   exportWidth: 540,
   exporting: null, // { progress }
   lastExport: null, // { url, name, bytes, format, width, height, frames, duration }
@@ -329,18 +329,15 @@ export async function exportAnimation({ download = true } = {}) {
   try {
     const onProgress = (progress) => set({ exporting: { progress } });
     const opts = { width, aspect: CROPS[crop], repeat, onProgress };
-    const {
-      blob,
-      width: w,
-      height: h,
-    } = format === "mp4"
-      ? await exportMp4(seq, opts)
-      : await exportGif(seq, opts);
+    const exporter =
+      { mp4: exportMp4, webm: exportWebm, png: exportPngZip }[format] ||
+      exportGif;
+    const { blob, width: w, height: h } = await exporter(seq, opts);
     if (state.lastExport) URL.revokeObjectURL(state.lastExport.url);
     const base = (state.source?.name || "frames").replace(/\.[^.]+$/, "");
     const lastExport = {
       url: URL.createObjectURL(blob),
-      name: `${base}-${seq.length}f.${format}`,
+      name: `${base}-${seq.length}f.${format === "png" ? "zip" : format}`,
       bytes: blob.size,
       format,
       width: w,

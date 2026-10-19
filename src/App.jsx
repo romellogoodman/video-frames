@@ -382,6 +382,8 @@ function ExportSettings() {
           <SelectContent>
             <SelectItem value="gif">GIF</SelectItem>
             <SelectItem value="mp4">MP4</SelectItem>
+            <SelectItem value="webm">WebM</SelectItem>
+            <SelectItem value="png">PNG (zip)</SelectItem>
           </SelectContent>
         </Select>
         <Select
@@ -404,7 +406,7 @@ function ExportSettings() {
         {exporting ? <Loader2 className="animate-spin" /> : <Download />}
         {exporting
           ? `Exporting ${Math.round(exporting.progress * 100)}%`
-          : `Export ${format.toUpperCase()}`}
+          : `Export ${{ webm: "WebM", png: "PNGs" }[format] || format.toUpperCase()}`}
       </Button>
       {exporting && <Progress value={exporting.progress * 100} />}
       {last && !exporting && (

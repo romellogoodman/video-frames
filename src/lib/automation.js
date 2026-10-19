@@ -67,7 +67,7 @@ const api = {
   nudge(index, frames)         move a timeline frame by whole video frames (±)
   set({ hideMotion, motionThreshold, crop, playback, repeat, exportFormat, exportWidth })
                                crop: original | 1:1 | 4:5 | 9:16 | 16:9; playback: loop | pingpong | reverse
-                               repeat (GIF): 0 forever, -1 once, n times; exportFormat: gif | mp4
+                               repeat (GIF): 0 forever, -1 once, n times; exportFormat: gif | mp4 | webm | png (zip of PNGs + timings.json)
   export({ download })         render; resolves to { url, name, bytes, width, height, frames, duration }
   state()                      a summary of everything above`;
   },

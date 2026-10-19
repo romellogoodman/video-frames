@@ -26,6 +26,7 @@ const summary = () => {
       .toFixed(2),
     defaultHold: s.defaultHold,
     crop: s.crop,
+    cropOffset: s.cropOffset,
     playback: s.playback,
     repeat: s.repeat,
     exportFormat: s.exportFormat,
@@ -65,8 +66,10 @@ const api = {
   move(index, toIndex)         reorder the timeline
   duplicate(index) / remove(index)
   nudge(index, frames)         move a timeline frame by whole video frames (±)
-  set({ hideMotion, motionThreshold, crop, playback, repeat, exportFormat, exportWidth })
+  set({ hideMotion, motionThreshold, crop, cropOffset, playback, repeat, exportFormat, exportWidth })
                                crop: original | 1:1 | 4:5 | 9:16 | 16:9; playback: loop | pingpong | reverse
+                               cropOffset: { x, y } each -1..1 moves the crop box (0 centered, -1 left/top);
+                               changing crop re-centers it unless cropOffset is in the same call
                                repeat (GIF): 0 forever, -1 once, n times; exportFormat: gif | mp4 | webm | png (zip of PNGs + timings.json)
   export({ download })         render; resolves to { url, name, bytes, width, height, frames, duration }
   state()                      a summary of everything above`;

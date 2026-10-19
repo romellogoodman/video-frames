@@ -28,6 +28,7 @@ const initial = {
   selectedId: null,
   defaultHold: 0.4,
   crop: "original",
+  cropOffset: { x: 0, y: 0 }, // where the crop box sits, each -1..1, 0 centered
   playback: "loop", // loop | pingpong | reverse
   repeat: 0, // GIF: 0 forever, -1 once, n times
   exportFormat: "gif", // gif | mp4 | webm | png (a zip of PNGs)
@@ -43,8 +44,19 @@ export function getState() {
   return state;
 }
 
+const clampOffset = (o = {}) => ({
+  x: Math.max(-1, Math.min(1, Number(o.x) || 0)),
+  y: Math.max(-1, Math.min(1, Number(o.y) || 0)),
+});
+
 export function set(patch) {
-  state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) };
+  patch = typeof patch === "function" ? patch(state) : patch;
+  // A new crop starts centered, unless the same patch places it.
+  if ("cropOffset" in patch)
+    patch = { ...patch, cropOffset: clampOffset(patch.cropOffset) };
+  else if ("crop" in patch && patch.crop !== state.crop)
+    patch = { ...patch, cropOffset: { x: 0, y: 0 } };
+  state = { ...state, ...patch };
   listeners.forEach((l) => l());
 }
 
@@ -328,7 +340,8 @@ export async function exportAnimation({ download = true } = {}) {
   set({ exporting: { progress: 0 }, error: null });
   try {
     const onProgress = (progress) => set({ exporting: { progress } });
-    const opts = { width, aspect: CROPS[crop], repeat, onProgress };
+    const aspect = { aspect: CROPS[crop], offset: state.cropOffset };
+    const opts = { width, aspect, repeat, onProgress };
     const exporter =
       { mp4: exportMp4, webm: exportWebm, png: exportPngZip }[format] ||
       exportGif;

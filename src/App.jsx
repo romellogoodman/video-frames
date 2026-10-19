@@ -56,6 +56,13 @@ function useAspect() {
   return vf.CROPS[crop] ?? (source ? source.width / source.height : 9 / 16);
 }
 
+// CSS object-position that shows the same window as cropRect in video.js.
+function useCropPosition() {
+  const crop = useStore((s) => s.crop);
+  const { x, y } = useStore((s) => s.cropOffset);
+  return crop === "original" ? undefined : `${50 + x * 50}% ${50 + y * 50}%`;
+}
+
 async function runExport() {
   try {
     const out = await vf.exportAnimation();
@@ -148,7 +155,10 @@ function Preview() {
   const seq = useStore(vf.sequence);
   const aspect = useAspect();
   const playback = useStore((s) => s.playback);
+  const cropped = useStore((s) => s.crop !== "original");
+  const objectPosition = useCropPosition();
   const [playing, setPlaying] = useState(true);
+  const [dragging, setDragging] = useState(false);
   const [index, setIndex] = useState(0);
   const frame = seq[index % Math.max(seq.length, 1)];
 
@@ -163,6 +173,40 @@ function Preview() {
 
   useEffect(() => vf.set({ playingId: frame?.id ?? null }), [frame]);
 
+  // Drag the image to slide the crop window; the picture follows the pointer.
+  const onPointerDown = (e) => {
+    const img = e.currentTarget;
+    if (!cropped || !img.naturalWidth) return;
+    e.preventDefault();
+    img.setPointerCapture(e.pointerId);
+    const box = img.getBoundingClientRect();
+    const scale = Math.max(
+      box.width / img.naturalWidth,
+      box.height / img.naturalHeight
+    );
+    // How far the scaled image overhangs the box on each axis.
+    const roomX = img.naturalWidth * scale - box.width;
+    const roomY = img.naturalHeight * scale - box.height;
+    const start = { px: e.clientX, py: e.clientY, ...vf.getState().cropOffset };
+    const move = (ev) =>
+      vf.set({
+        cropOffset: {
+          x: roomX > 0.5 ? start.x - (2 * (ev.clientX - start.px)) / roomX : 0,
+          y: roomY > 0.5 ? start.y - (2 * (ev.clientY - start.py)) / roomY : 0,
+        },
+      });
+    const up = () => {
+      img.removeEventListener("pointermove", move);
+      img.removeEventListener("pointerup", up);
+      img.removeEventListener("pointercancel", up);
+      setDragging(false);
+    };
+    img.addEventListener("pointermove", move);
+    img.addEventListener("pointerup", up);
+    img.addEventListener("pointercancel", up);
+    setDragging(true);
+  };
+
   return (
     <div className="flex flex-col gap-3">
       <div
@@ -173,7 +217,12 @@ function Preview() {
           <img
             src={frame.thumb}
             alt="Preview"
-            className="size-full object-cover"
+            draggable={false}
+            onPointerDown={onPointerDown}
+            className={`size-full touch-none object-cover select-none ${
+              cropped ? (dragging ? "cursor-grabbing" : "cursor-grab") : ""
+            }`}
+            style={{ objectPosition }}
           />
         ) : (
           <span className="px-4 text-center text-xs text-muted-foreground">
@@ -181,6 +230,11 @@ function Preview() {
           </span>
         )}
       </div>
+      {cropped && frame && (
+        <p className="-mt-1 text-center text-xs text-muted-foreground">
+          Drag to move the crop
+        </p>
+      )}
       <div className="flex items-center gap-2">
         <Button
           variant="outline"
@@ -220,6 +274,7 @@ function PullSettings() {
   const hideMotion = useStore((s) => s.hideMotion);
   const threshold = useStore((s) => s.motionThreshold);
   const crop = useStore((s) => s.crop);
+  const { x, y } = useStore((s) => s.cropOffset);
   return (
     <Section title="Pull frames">
       <Row label="Frames per second">
@@ -284,18 +339,30 @@ function PullSettings() {
         />
       </div>
       <Row label="Crop">
-        <Select value={crop} onValueChange={(v) => vf.set({ crop: v })}>
-          <SelectTrigger size="sm" className="w-32">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="original">Original</SelectItem>
-            <SelectItem value="1:1">Square</SelectItem>
-            <SelectItem value="4:5">4:5</SelectItem>
-            <SelectItem value="9:16">9:16</SelectItem>
-            <SelectItem value="16:9">16:9</SelectItem>
-          </SelectContent>
-        </Select>
+        <div className="flex items-center gap-1">
+          {crop !== "original" && (x !== 0 || y !== 0) && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-xs"
+              onClick={() => vf.set({ cropOffset: { x: 0, y: 0 } })}
+            >
+              Center
+            </Button>
+          )}
+          <Select value={crop} onValueChange={(v) => vf.set({ crop: v })}>
+            <SelectTrigger size="sm" className="w-32">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="original">Original</SelectItem>
+              <SelectItem value="1:1">Square</SelectItem>
+              <SelectItem value="4:5">4:5</SelectItem>
+              <SelectItem value="9:16">9:16</SelectItem>
+              <SelectItem value="16:9">16:9</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
       </Row>
     </Section>
   );
@@ -481,6 +548,7 @@ function EmptyState() {
 }
 
 function FrameTile({ frame, number, moving, aspect, onClick }) {
+  const objectPosition = useCropPosition();
   return (
     <button
       type="button"
@@ -503,6 +571,7 @@ function FrameTile({ frame, number, moving, aspect, onClick }) {
           alt=""
           loading="lazy"
           className={`size-full object-cover ${moving ? "opacity-40" : ""}`}
+          style={{ objectPosition }}
         />
         {number != null && (
           <span className="absolute top-1 left-1 grid h-5 min-w-5 place-items-center rounded-full bg-primary px-1.5 text-[11px] font-semibold text-primary-foreground tabular-nums">
@@ -636,6 +705,7 @@ function TimelineCell({
 }) {
   const hold = vf.holdOf(item);
   const width = Math.max(28, hold * PX_PER_SECOND);
+  const objectPosition = useCropPosition();
 
   // Drag the right edge to change how long this frame holds.
   const onResize = (e) => {
@@ -670,7 +740,7 @@ function TimelineCell({
         alt=""
         draggable={false}
         className="h-full w-full object-cover"
-        style={{ aspectRatio: aspect }}
+        style={{ aspectRatio: aspect, objectPosition }}
       />
       <span className="absolute bottom-1 left-1 rounded bg-black/65 px-1 text-[10px] font-semibold text-white tabular-nums">
         {hold}s

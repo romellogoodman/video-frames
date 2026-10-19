@@ -83,15 +83,20 @@ export function seek(v, t) {
   });
 }
 
-// The crop is a centered box with the given aspect ratio (width / height).
-export function cropRect(w, h, aspect) {
+// The crop is a box with the given aspect ratio (width / height). offset
+// slides it across the spare room: x and y run -1..1, 0 is centered, -1 is
+// the left/top edge. Same as CSS object-position `${50 + x * 50}%` with
+// object-cover, so thumbnails show exactly what gets exported.
+export function cropRect(w, h, aspect, offset = {}) {
   if (!aspect) return { sx: 0, sy: 0, sw: w, sh: h };
+  const at = (room, k) =>
+    Math.round(room * (0.5 + Math.max(-1, Math.min(1, k || 0)) / 2));
   if (w / h > aspect) {
     const sw = Math.round(h * aspect);
-    return { sx: Math.round((w - sw) / 2), sy: 0, sw, sh: h };
+    return { sx: at(w - sw, offset.x), sy: 0, sw, sh: h };
   }
   const sh = Math.round(w / aspect);
-  return { sx: 0, sy: Math.round((h - sh) / 2), sw: w, sh };
+  return { sx: 0, sy: at(h - sh, offset.y), sw: w, sh };
 }
 
 const thumbCanvas = document.createElement("canvas");
@@ -139,10 +144,18 @@ export async function grabThumb(v, t, height = 240) {
   }
   return { url: URL.createObjectURL(blob), probe, motion };
 }
-// Draw the frame at time t, cropped and scaled, into a canvas of the given width.
-export async function renderFrame(v, t, canvas, width, aspect) {
+// Draw the frame at time t, cropped and scaled, into a canvas of the given
+// width. crop is an aspect number, or { aspect, offset } to move the box.
+export async function renderFrame(v, t, canvas, width, crop) {
   await seek(v, t);
-  const { sx, sy, sw, sh } = cropRect(v.videoWidth, v.videoHeight, aspect);
+  const { aspect, offset } =
+    crop && typeof crop === "object" ? crop : { aspect: crop };
+  const { sx, sy, sw, sh } = cropRect(
+    v.videoWidth,
+    v.videoHeight,
+    aspect,
+    offset
+  );
   const even = (n) => Math.max(2, Math.round(n / 2) * 2);
   canvas.width = even(width);
   canvas.height = even((width * sh) / sw);

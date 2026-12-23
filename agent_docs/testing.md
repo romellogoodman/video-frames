@@ -5,7 +5,7 @@ There are no unit tests. Check a change by loading a real video and calling `win
 ## Load a video
 
 - `/?src=<same-origin url>` loads a video on start, then pulls frames at the suggested rate.
-- Vite serves files from the project root, so a clip in the repo works as `/?src=/<path>`. The original test clip lives outside git at `.orcc/attachments/f_mveloyzq246459-IMG_6263.mov` (2:34, 1080×1920, HEVC, 30 fps, about 275 MB). Never commit a video; in a worktree, symlink it into `public/` and remove the link afterwards.
+- Vite serves files from the project root, so a clip in the repo works as `/?src=/<path>`. The original test clip is `~/Desktop/IMG_6263.mov` (2:34, 1080×1920, HEVC, 30 fps, about 275 MB). Symlink it into `.orcc/` (ignored by git), load that path, and remove the link afterwards. Never commit a video.
 - iPhone HEVC `.mov` decodes in Chrome and Safari on a Mac, not in Firefox.
 
 ## Headless Chrome
@@ -14,7 +14,7 @@ The chrome-devtools MCP browser is often locked by another session. Use `playwri
 
 ```js
 const browser = await chromium.launch({ channel: "chrome", headless: true });
-await page.goto("http://localhost:5181/?src=/.orcc/attachments/<clip>.mov");
+await page.goto("http://localhost:5181/?src=/.orcc/<clip>.mov");
 await page.waitForFunction(
   () => window.vf && vf.state().frames > 0 && !vf.state().pull.running
 );

@@ -37,4 +37,5 @@ Fetch `out.url` inside the page to get the bytes, then check them with `ffprobe`
 ## Known limits
 
 - WebM: `webm-muxer` doesn't write frame durations, so `exportWebm` repeats the last frame at the end time to keep its hold. Frame counters show one extra frame.
+- Headless Chrome sometimes closes partway through a run of several exports (seen before and after the December 2026 changes, cause unknown). Run fewer formats per session, or retry, before blaming the change under test.
 - Sideways crop dragging is untested (it needs a landscape clip), and so is Safari.

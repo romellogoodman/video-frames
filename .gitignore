@@ -33,3 +33,8 @@ dist-ssr
 
 # Claude helper worktrees
 .claude/worktrees
+
+# Local test clips and session files
+.orcc
+
+.vercel

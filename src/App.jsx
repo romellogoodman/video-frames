@@ -8,7 +8,6 @@ import {
   Loader2,
   Pause,
   Play,
-  Sparkles,
   Trash2,
   Upload,
   X,
@@ -56,12 +55,21 @@ function useAspect() {
   return vf.CROPS[crop] ?? (source ? source.width / source.height : 9 / 16);
 }
 
-// CSS object-position that shows the same window as cropRect in video.js.
-function useCropPosition() {
+// Publishes the object-position that shows the same window as cropRect in
+// video.js. A CSS variable, so dragging the crop doesn't re-render every tile.
+function CropPosition() {
   const crop = useStore((s) => s.crop);
   const { x, y } = useStore((s) => s.cropOffset);
-  return crop === "original" ? undefined : `${50 + x * 50}% ${50 + y * 50}%`;
+  useEffect(() => {
+    document.documentElement.style.setProperty(
+      "--crop-position",
+      crop === "original" ? "50% 50%" : `${50 + x * 50}% ${50 + y * 50}%`
+    );
+  }, [crop, x, y]);
+  return null;
 }
+
+const cropStyle = { objectPosition: "var(--crop-position)" };
 
 async function runExport() {
   try {
@@ -79,7 +87,89 @@ function openFile(file) {
   vf.loadVideo(file).catch((e) => toast.error(e.message));
 }
 
-// ---------- left: tools ----------
+async function openProject(file) {
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const count = await vf.loadProject(text);
+    const from = JSON.parse(text).video?.name;
+    const name = vf.getState().source.name;
+    toast.success(`Loaded ${count} frames`, {
+      description:
+        from && from !== name ? `Saved from ${from}, not ${name}` : undefined,
+    });
+  } catch (e) {
+    toast.error(e.message);
+  }
+}
+
+// ---------- right: files ----------
+
+function FileBar() {
+  const source = useStore((s) => s.source);
+  const loading = useStore((s) => s.loading);
+  const pulling = useStore((s) => s.pull.running);
+  const count = useStore((s) => s.timeline.length);
+  const videoRef = useRef(null);
+  const jsonRef = useRef(null);
+  return (
+    <header className="flex flex-col gap-2 border-b p-4">
+      <div className="truncate text-sm font-medium">
+        {source?.name ?? (loading ? "Opening…" : "No video")}
+      </div>
+      {source && (
+        <div className="-mt-1.5 text-xs text-muted-foreground tabular-nums">
+          {fmtTime(source.duration)} · {source.width}×{source.height} ·{" "}
+          {source.fps} fps
+        </div>
+      )}
+      <Button size="sm" onClick={() => videoRef.current.click()}>
+        {loading ? <Loader2 className="animate-spin" /> : <Upload />}
+        Open video
+      </Button>
+      <div className="grid grid-cols-2 gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => jsonRef.current.click()}
+          disabled={!source || pulling}
+        >
+          Load JSON
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => vf.saveProject()}
+          disabled={!count}
+        >
+          Save JSON
+        </Button>
+      </div>
+      <input
+        ref={videoRef}
+        type="file"
+        accept="video/*"
+        className="hidden"
+        onChange={(e) => {
+          openFile(e.target.files[0]);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={jsonRef}
+        type="file"
+        accept=".json,application/json"
+        className="hidden"
+        onChange={(e) => {
+          openProject(e.target.files[0]);
+          e.target.value = "";
+        }}
+      />
+    </header>
+  );
+}
+
+// ---------- middle: final video; right: tools ----------
 
 function Section({ title, children }) {
   return (
@@ -103,75 +193,28 @@ function Row({ label, htmlFor, children }) {
   );
 }
 
-function FileInfo() {
-  const source = useStore((s) => s.source);
-  const loading = useStore((s) => s.loading);
-  const inputRef = useRef(null);
-  return (
-    <div className="flex items-center gap-3">
-      <div className="grid size-9 shrink-0 place-items-center rounded-md border">
-        {loading ? (
-          <Loader2 className="size-4 animate-spin" />
-        ) : (
-          <Film className="size-4" />
-        )}
-      </div>
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-medium">
-          {source?.name ?? (loading ? "Opening…" : "No video")}
-        </div>
-        {source && (
-          <div className="text-xs text-muted-foreground tabular-nums">
-            {fmtTime(source.duration)} · {source.width}×{source.height} ·{" "}
-            {source.fps} fps
-          </div>
-        )}
-      </div>
-      <input
-        ref={inputRef}
-        type="file"
-        accept="video/*"
-        className="hidden"
-        onChange={(e) => openFile(e.target.files[0])}
-      />
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            variant="outline"
-            size="icon"
-            onClick={() => inputRef.current.click()}
-            aria-label="Open video"
-          >
-            <Upload />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>Open video</TooltipContent>
-      </Tooltip>
-    </div>
-  );
-}
-
-function Preview() {
+function Stage() {
   const seq = useStore(vf.sequence);
   const aspect = useAspect();
   const playback = useStore((s) => s.playback);
   const cropped = useStore((s) => s.crop !== "original");
-  const objectPosition = useCropPosition();
-  const [playing, setPlaying] = useState(true);
+  const playing = useStore((s) => s.playing);
   const [dragging, setDragging] = useState(false);
-  const [index, setIndex] = useState(0);
-  const frame = seq[index % Math.max(seq.length, 1)];
+  const frame = useStore(vf.playingFrame);
+  const index = useStore((s) => s.playIndex);
 
+  const still = useStore((s) => s.previews[frame?.t]);
+
+  // Fetch this frame and the next few before they're due.
+  useEffect(() => {
+    for (let i = 0; i < Math.min(4, seq.length); i++)
+      vf.loadPreview(seq[(index + i) % seq.length].t);
+  }, [seq, index]);
   useEffect(() => {
     if (!playing || seq.length < 2) return;
-    const id = setTimeout(
-      () => setIndex((i) => (i + 1) % seq.length),
-      (frame?.hold ?? 0.4) * 1000
-    );
+    const id = setTimeout(vf.advance, frame.hold * 1000);
     return () => clearTimeout(id);
   }, [playing, seq, frame, index]);
-
-  useEffect(() => vf.set({ playingId: frame?.id ?? null }), [frame]);
 
   // Drag the image to slide the crop window; the picture follows the pointer.
   const onPointerDown = (e) => {
@@ -208,38 +251,44 @@ function Preview() {
   };
 
   return (
-    <div className="flex flex-col gap-3">
-      <div
-        className="relative mx-auto flex max-h-56 max-w-full items-center justify-center overflow-hidden rounded-lg border bg-muted"
-        style={{ aspectRatio: aspect }}
-      >
-        {frame ? (
-          <img
-            src={frame.thumb}
-            alt="Preview"
-            draggable={false}
-            onPointerDown={onPointerDown}
-            className={`size-full touch-none object-cover select-none ${
-              cropped ? (dragging ? "cursor-grabbing" : "cursor-grab") : ""
-            }`}
-            style={{ objectPosition }}
-          />
-        ) : (
-          <span className="px-4 text-center text-xs text-muted-foreground">
-            Pick frames to see the loop
-          </span>
-        )}
+    <section className="flex min-h-0 min-w-0 flex-col items-center gap-3 bg-muted/30 p-4">
+      {/* The largest box of the frame's shape that fits both ways. */}
+      <div className="grid min-h-0 w-full flex-1 place-items-center [container-type:size]">
+        <div
+          className="relative flex items-center justify-center overflow-hidden rounded-lg border bg-muted"
+          style={{
+            width: `min(100cqw, 100cqh * ${aspect})`,
+            aspectRatio: aspect,
+          }}
+        >
+          {frame ? (
+            <img
+              src={still ?? frame.thumb}
+              alt="Preview"
+              draggable={false}
+              onPointerDown={onPointerDown}
+              className={`size-full touch-none object-cover select-none ${
+                cropped ? (dragging ? "cursor-grabbing" : "cursor-grab") : ""
+              }`}
+              style={cropStyle}
+            />
+          ) : (
+            <span className="px-4 text-center text-sm text-muted-foreground">
+              Pick frames to see the loop
+            </span>
+          )}
+        </div>
       </div>
       {cropped && frame && (
-        <p className="-mt-1 text-center text-xs text-muted-foreground">
+        <p className="text-center text-xs text-muted-foreground">
           Drag to move the crop
         </p>
       )}
-      <div className="flex items-center gap-2">
+      <div className="flex w-full max-w-sm items-center gap-2">
         <Button
           variant="outline"
           size="icon"
-          onClick={() => setPlaying((p) => !p)}
+          onClick={playing ? vf.pause : vf.play}
           aria-label={playing ? "Pause" : "Play"}
         >
           {playing ? <Pause /> : <Play />}
@@ -264,7 +313,7 @@ function Preview() {
           </ToggleGroupItem>
         </ToggleGroup>
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -275,6 +324,7 @@ function PullSettings() {
   const threshold = useStore((s) => s.motionThreshold);
   const crop = useStore((s) => s.crop);
   const { x, y } = useStore((s) => s.cropOffset);
+  const pull = useStore((s) => s.pull);
   return (
     <Section title="Pull frames">
       <Row label="Frames per second">
@@ -316,6 +366,25 @@ function PullSettings() {
           </Tooltip>
         ))}
       </ToggleGroup>
+      {pull.running && (
+        <div className="flex items-center gap-2">
+          <Progress
+            value={(pull.done / Math.max(pull.total, 1)) * 100}
+            className="flex-1"
+          />
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {pull.done}/{pull.total}
+          </span>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            onClick={vf.cancelPull}
+            aria-label="Stop pulling"
+          >
+            <X />
+          </Button>
+        </div>
+      )}
       <Row label="Hide frames with motion" htmlFor="hide-motion">
         <Switch
           id="hide-motion"
@@ -491,29 +560,30 @@ function ExportSettings() {
 
 function Tools() {
   return (
-    <aside className="min-h-0 min-w-0 overflow-y-auto border-r bg-card">
-      <div className="flex flex-col gap-5 p-4">
-        <FileInfo />
-        <Preview />
-        <Separator />
-        <PullSettings />
-        <Separator />
-        <TimingSettings />
-        <Separator />
+    <aside className="flex min-h-0 min-w-0 flex-col border-l bg-card">
+      <FileBar />
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="flex flex-col gap-5 p-4">
+          <PullSettings />
+          <Separator />
+          <TimingSettings />
+        </div>
+      </div>
+      <div className="border-t p-4">
         <ExportSettings />
       </div>
     </aside>
   );
 }
 
-// ---------- right: frames ----------
+// ---------- left: frames ----------
 
 function EmptyState() {
   const loading = useStore((s) => s.loading);
   const error = useStore((s) => s.error);
   const inputRef = useRef(null);
   return (
-    <div className="grid flex-1 place-items-center p-8">
+    <div className="grid place-items-center border-r p-6">
       <div className="flex max-w-sm flex-col items-center gap-4 rounded-xl border border-dashed p-10 text-center">
         <div className="grid size-12 place-items-center rounded-full bg-muted">
           {loading ? (
@@ -526,9 +596,9 @@ function EmptyState() {
           <div className="font-medium">
             {loading ? "Opening video…" : "Drop a video here"}
           </div>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {error ?? "Frames are pulled in your browser; nothing is uploaded."}
-          </p>
+          {error && (
+            <p className="mt-1 text-sm text-muted-foreground">{error}</p>
+          )}
         </div>
         <input
           ref={inputRef}
@@ -550,13 +620,14 @@ function EmptyState() {
 }
 
 function FrameTile({ frame, number, moving, aspect, onClick }) {
-  const objectPosition = useCropPosition();
   return (
     <button
       type="button"
       onClick={onClick}
       data-frame-id={frame.id}
-      className="group flex flex-col items-center gap-1 rounded-md outline-none"
+      // Skips layout and paint off screen. The padding keeps the focus ring
+      // inside the box that content-visibility clips to.
+      className="group -m-1 flex flex-col items-center gap-1 rounded-md p-1 outline-none [contain-intrinsic-size:auto_230px] [content-visibility:auto]"
       aria-pressed={number != null}
       aria-label={`Frame at ${fmtTime(frame.t)}`}
     >
@@ -573,23 +644,23 @@ function FrameTile({ frame, number, moving, aspect, onClick }) {
           alt=""
           loading="lazy"
           className={`size-full object-cover ${moving ? "opacity-40" : ""}`}
-          style={{ objectPosition }}
+          style={cropStyle}
         />
         {number != null && (
-          <span className="absolute top-1 left-1 grid h-5 min-w-5 place-items-center rounded-full bg-primary px-1.5 text-[11px] font-semibold text-primary-foreground tabular-nums">
+          <span className="absolute top-1 left-1 grid h-5 min-w-5 place-items-center rounded-full bg-primary px-1.5 text-xs font-semibold text-primary-foreground tabular-nums">
             {number}
           </span>
         )}
         {moving && number == null && (
           <Badge
             variant="secondary"
-            className="absolute top-1 left-1 h-5 px-1.5 text-[10px]"
+            className="absolute top-1 left-1 h-5 px-1.5"
           >
             moving
           </Badge>
         )}
       </div>
-      <span className="text-[11px] text-muted-foreground tabular-nums">
+      <span className="text-xs text-muted-foreground tabular-nums">
         {fmtTime(frame.t)}
       </span>
     </button>
@@ -599,7 +670,6 @@ function FrameTile({ frame, number, moving, aspect, onClick }) {
 function Frames() {
   const source = useStore((s) => s.source);
   const frames = useStore((s) => s.frames);
-  const pull = useStore((s) => s.pull);
   const timeline = useStore((s) => s.timeline);
   const hideMotion = useStore((s) => s.hideMotion);
   const threshold = useStore((s) => s.motionThreshold);
@@ -608,9 +678,11 @@ function Frames() {
 
   if (!source) return <EmptyState />;
 
-  const state = vf.getState();
-  const visible = vf.visibleFrames(state);
-  const movingCount = frames.filter((f) => f.motion > threshold).length;
+  const visible = vf.visibleFrames({
+    frames,
+    hideMotion,
+    motionThreshold: threshold,
+  });
   const numbers = new Map();
   timeline.forEach(
     (it, i) =>
@@ -625,57 +697,7 @@ function Frames() {
   };
 
   return (
-    <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-4 py-3">
-        <div className="text-sm">
-          <span className="font-medium">Frames</span>
-          <span className="text-muted-foreground tabular-nums">
-            {" "}
-            · {frames.length} pulled · {timeline.length} picked
-            {movingCount > 0 &&
-              ` · ${movingCount} ${hideMotion ? "hidden for" : "with"} motion`}
-          </span>
-        </div>
-        {pull.running && (
-          <div className="flex items-center gap-2">
-            <Progress
-              value={(pull.done / Math.max(pull.total, 1)) * 100}
-              className="w-32"
-            />
-            <span className="text-xs text-muted-foreground tabular-nums">
-              {pull.done}/{pull.total}
-            </span>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              onClick={vf.cancelPull}
-              aria-label="Stop pulling"
-            >
-              <X />
-            </Button>
-          </div>
-        )}
-        <div className="ml-auto flex items-center gap-3">
-          <span className="hidden text-xs text-muted-foreground xl:inline">
-            Click to pick · Shift-click a range
-          </span>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => vf.pickPauses()}
-                disabled={!frames.length}
-              >
-                <Sparkles /> Pick one per pause
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>
-              Picks the middle frame of each stretch with no motion
-            </TooltipContent>
-          </Tooltip>
-        </div>
-      </div>
+    <main className="flex min-h-0 min-w-0 flex-col border-r">
       <ScrollArea className="min-h-0 flex-1">
         <div className="grid grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-3 p-4">
           {visible.map((f) => (
@@ -707,7 +729,6 @@ function TimelineCell({
 }) {
   const hold = vf.holdOf(item);
   const width = Math.max(28, hold * PX_PER_SECOND);
-  const objectPosition = useCropPosition();
 
   // Drag the right edge to change how long this frame holds.
   const onResize = (e) => {
@@ -742,9 +763,9 @@ function TimelineCell({
         alt=""
         draggable={false}
         className="h-full w-full object-cover"
-        style={{ aspectRatio: aspect, objectPosition }}
+        style={{ aspectRatio: aspect, ...cropStyle }}
       />
-      <span className="absolute bottom-1 left-1 rounded bg-black/65 px-1 text-[10px] font-semibold text-white tabular-nums">
+      <span className="absolute bottom-1 left-1 rounded bg-black/65 px-0.5 text-xs font-semibold text-white tabular-nums">
         {hold}s
       </span>
       {selected && (
@@ -762,6 +783,17 @@ function TimelineCell({
       />
     </div>
   );
+}
+
+async function saveFrame(id) {
+  try {
+    const out = await vf.saveFrame(id);
+    toast.success(`Saved ${out.name}`, {
+      description: `${out.width}×${out.height} · ${fmtBytes(out.bytes)}`,
+    });
+  } catch (e) {
+    toast.error(e.message);
+  }
 }
 
 function SelectedControls({ item, index }) {
@@ -815,6 +847,18 @@ function SelectedControls({ item, index }) {
         <TooltipTrigger asChild>
           <Button
             variant="outline"
+            size="sm"
+            onClick={() => saveFrame(item.id)}
+          >
+            <Download /> Save PNG
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>Just this frame, at the export width</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            variant="outline"
             size="icon-sm"
             onClick={() => vf.duplicate(item.id)}
             aria-label="Duplicate"
@@ -844,7 +888,7 @@ function SelectedControls({ item, index }) {
 function Timeline() {
   const timeline = useStore((s) => s.timeline);
   const selectedId = useStore((s) => s.selectedId);
-  const playingId = useStore((s) => s.playingId);
+  const playingId = useStore((s) => vf.playingFrame(s)?.id);
   const total = useStore((s) => vf.sequence(s).reduce((a, f) => a + f.hold, 0));
   const aspect = useAspect();
   const dragId = useRef(null);
@@ -854,6 +898,8 @@ function Timeline() {
 
   useEffect(() => {
     const onKey = (e) => {
+      // A focused control that used the key (slider, toggle group) wins.
+      if (e.defaultPrevented) return;
       if (!selectedId || e.target.closest("input, textarea, [role=listbox]"))
         return;
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
@@ -876,7 +922,7 @@ function Timeline() {
   }, [selectedId]);
 
   return (
-    <footer className="col-span-2 flex flex-col gap-2 border-t bg-card px-4 pt-3 pb-2">
+    <footer className="col-span-3 flex flex-col gap-2 border-t bg-card px-4 pt-3 pb-2">
       <div className="flex min-h-8 flex-wrap items-center gap-x-4 gap-y-2">
         <div className="text-sm">
           <span className="font-medium">Timeline</span>
@@ -904,7 +950,7 @@ function Timeline() {
       </div>
       <ScrollArea className="w-full">
         <div className="flex w-max flex-col gap-1 pb-3">
-          <div className="flex text-[10px] text-muted-foreground tabular-nums">
+          <div className="flex text-xs text-muted-foreground tabular-nums">
             {Array.from({ length: seconds }, (_, i) => (
               <span
                 key={i}
@@ -973,10 +1019,11 @@ function useFileDrop() {
       e.preventDefault();
       depth = 0;
       setOver(false);
-      openFile(
-        [...e.dataTransfer.files].find((f) => f.type.startsWith("video/")) ??
-          e.dataTransfer.files[0]
-      );
+      const files = [...e.dataTransfer.files];
+      const video = files.find((f) => f.type.startsWith("video/"));
+      const json = files.find((f) => f.name.endsWith(".json"));
+      if (!video && json) openProject(json);
+      else openFile(video ?? files[0]);
     };
     window.addEventListener("dragenter", enter);
     window.addEventListener("dragleave", leave);
@@ -996,9 +1043,11 @@ export default function App() {
   const dropping = useFileDrop();
   return (
     <TooltipProvider>
-      <div className="grid h-svh grid-cols-[300px_1fr] grid-rows-[1fr_auto] bg-background text-foreground">
-        <Tools />
+      <CropPosition />
+      <div className="grid h-svh grid-cols-[clamp(340px,28vw,560px)_minmax(0,1fr)_300px] grid-rows-[minmax(0,1fr)_auto] bg-background text-foreground">
         <Frames />
+        <Stage />
+        <Tools />
         <Timeline />
       </div>
       {dropping && (

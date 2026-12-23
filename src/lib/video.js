@@ -144,12 +144,22 @@ export async function grabThumb(v, t, height = 240) {
   }
   return { url: URL.createObjectURL(blob), probe, motion };
 }
-// Draw the frame at time t, cropped and scaled, into a canvas of the given
-// width. crop is an aspect number, or { aspect, offset } to move the box.
-export async function renderFrame(v, t, canvas, width, crop) {
+// An uncropped still sharp enough for the big preview, long edge up to 1920.
+export async function grabStill(v, t) {
   await seek(v, t);
-  const { aspect, offset } =
-    crop && typeof crop === "object" ? crop : { aspect: crop };
+  const scale = Math.min(1, 1920 / Math.max(v.videoWidth, v.videoHeight));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(v.videoWidth * scale);
+  canvas.height = Math.round(v.videoHeight * scale);
+  canvas.getContext("2d").drawImage(v, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.92));
+  return URL.createObjectURL(blob);
+}
+
+// Draw the frame at time t, cropped and scaled, into a canvas of the given
+// width. aspect is the crop's shape (none keeps the video's), offset moves it.
+export async function renderFrame(v, t, canvas, width, { aspect, offset }) {
+  await seek(v, t);
   const { sx, sy, sw, sh } = cropRect(
     v.videoWidth,
     v.videoHeight,

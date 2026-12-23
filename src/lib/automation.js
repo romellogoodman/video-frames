@@ -28,6 +28,7 @@ const summary = () => {
     crop: s.crop,
     cropOffset: s.cropOffset,
     playback: s.playback,
+    playing: s.playing,
     repeat: s.repeat,
     exportFormat: s.exportFormat,
     exportWidth: s.exportWidth,
@@ -58,7 +59,6 @@ const api = {
   pull(fps)                    re-pull at 0.5 | 1 | 2 | 5 | 10 | "all"; resolves when done
   frames({ all })              list frames { id, t, motion, moving, picked } (visible ones unless all)
   pick(sel) / unpick(sel)      sel: id "f3", index 3, { t: 12.5 }, or an array of those
-  pickStill()                  pick every frame without motion
   pickPauses(minSeconds = 1.5) pick the middle frame of each pause (still for at least minSeconds)
   clear()                      empty the timeline
   hold(index, seconds|null)    set one timeline frame's hold (null = default)
@@ -71,10 +71,21 @@ const api = {
                                cropOffset: { x, y } each -1..1 moves the crop box (0 centered, -1 left/top);
                                changing crop re-centers it unless cropOffset is in the same call
                                repeat (GIF): 0 forever, -1 once, n times; exportFormat: gif | mp4 | webm | png (zip of PNGs + timings.json)
+  play() / pause()             run or stop the preview
+  saveProject({ download })    the picked frames and settings as JSON; returns the object
+  loadProject(json)            replace the timeline from that object or its text (same video open)
+  saveFrame(index, { download }) one timeline frame as a PNG (current crop and width)
   export({ download })         render; resolves to { url, name, bytes, width, height, frames, duration }
   state()                      a summary of everything above`;
   },
   state: summary,
+  play: store.play,
+  pause: store.pause,
+  saveProject: (opts) => store.saveProject(opts),
+  async loadProject(json) {
+    await store.loadProject(json);
+    return summary().timeline;
+  },
   async load(src) {
     await store.loadVideo(src);
     return summary();
@@ -100,10 +111,6 @@ const api = {
   },
   unpick(sel) {
     store.unpick(frameIds(sel));
-    return summary().timeline;
-  },
-  pickStill() {
-    store.pickStill();
     return summary().timeline;
   },
   pickPauses(minSeconds) {
@@ -140,6 +147,8 @@ const api = {
     store.set(patch);
     return summary();
   },
+  saveFrame: (index, opts) =>
+    store.saveFrame(store.getState().timeline[index]?.id, opts),
   export: (opts) => store.exportAnimation(opts),
 };
 

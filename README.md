@@ -36,3 +36,7 @@ npm run dev
 ## Scripting
 
 The page exposes `window.vf`, so everything you can do by hand can be done from a script or the console. Run `vf.help()` for the commands, or open `/?src=<url>` to load a video on start.
+
+## License
+
+MIT

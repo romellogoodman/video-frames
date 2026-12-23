@@ -21,4 +21,4 @@ A browser app that pulls frames out of a video, lets you pick and time them, and
 
 ## Deploy
 
-Vercel, served at https://video-frames.romellogoodman.com. Romello runs production deploys (`vercel --prod`).
+Vercel is connected to GitHub, so pushing to `main` deploys https://video-frames.romellogoodman.com. Treat a push to `main` as a release.

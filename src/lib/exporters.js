@@ -102,27 +102,31 @@ async function encodeVideo(format, sequence, { width, aspect, onProgress }) {
   });
   encoder.configure(config);
 
-  // Held frames carry their own duration, so the file has a variable frame rate.
-  let timestamp = 0;
-  for (let i = 0; i < sequence.length; i++) {
-    const { t, hold } = sequence[i];
-    if (i > 0) await withVideo((v) => renderFrame(v, t, canvas, width, aspect));
-    const duration = Math.round(hold * 1e6);
-    const frame = new VideoFrame(canvas, { timestamp, duration });
-    encoder.encode(frame, { keyFrame: i % 30 === 0 });
-    frame.close();
-    timestamp += duration;
-    onProgress?.((i + 1) / sequence.length);
+  try {
+    // Held frames carry their own duration, so the file has a variable frame rate.
+    let timestamp = 0;
+    for (let i = 0; i < sequence.length; i++) {
+      const { t, hold } = sequence[i];
+      if (i > 0)
+        await withVideo((v) => renderFrame(v, t, canvas, width, aspect));
+      const duration = Math.round(hold * 1e6);
+      const frame = new VideoFrame(canvas, { timestamp, duration });
+      encoder.encode(frame, { keyFrame: i % 30 === 0 });
+      frame.close();
+      timestamp += duration;
+      onProgress?.((i + 1) / sequence.length);
+      if (failure) throw failure;
+    }
+    if (repeatLast) {
+      const tail = new VideoFrame(canvas, { timestamp, duration: 1000 });
+      encoder.encode(tail);
+      tail.close();
+    }
+    await encoder.flush();
     if (failure) throw failure;
+  } finally {
+    if (encoder.state !== "closed") encoder.close();
   }
-  if (repeatLast) {
-    const tail = new VideoFrame(canvas, { timestamp, duration: 1000 });
-    encoder.encode(tail);
-    tail.close();
-  }
-  await encoder.flush();
-  encoder.close();
-  if (failure) throw failure;
   muxer.finalize();
   return { blob: new Blob([target.buffer], { type }), width: w, height: h };
 }

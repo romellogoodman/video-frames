@@ -74,6 +74,7 @@ const cropStyle = { objectPosition: "var(--crop-position)" };
 async function runExport() {
   try {
     const out = await vf.exportAnimation();
+    if (!out) return toast("Export cancelled");
     toast.success(`Saved ${out.name}`, {
       description: `${out.width}×${out.height} · ${fmtBytes(out.bytes)}`,
     });
@@ -87,11 +88,11 @@ function openFile(file) {
   vf.loadVideo(file).catch((e) => toast.error(e.message));
 }
 
-async function openProject(file) {
+async function openTimeline(file) {
   if (!file) return;
   try {
     const text = await file.text();
-    const count = await vf.loadProject(text);
+    const count = await vf.importTimeline(text);
     const from = JSON.parse(text).video?.name;
     const name = vf.getState().source.name;
     toast.success(`Loaded ${count} frames`, {
@@ -108,7 +109,6 @@ async function openProject(file) {
 function FileBar() {
   const source = useStore((s) => s.source);
   const loading = useStore((s) => s.loading);
-  const pulling = useStore((s) => s.pull.running);
   const count = useStore((s) => s.timeline.length);
   const videoRef = useRef(null);
   const jsonRef = useRef(null);
@@ -132,17 +132,17 @@ function FileBar() {
           variant="outline"
           size="sm"
           onClick={() => jsonRef.current.click()}
-          disabled={!source || pulling}
+          disabled={!source}
         >
-          Load JSON
+          Import timeline
         </Button>
         <Button
           variant="outline"
           size="sm"
-          onClick={() => vf.saveProject()}
+          onClick={() => vf.exportTimeline()}
           disabled={!count}
         >
-          Save JSON
+          Export timeline
         </Button>
       </div>
       <input
@@ -161,7 +161,7 @@ function FileBar() {
         accept=".json,application/json"
         className="hidden"
         onChange={(e) => {
-          openProject(e.target.files[0]);
+          openTimeline(e.target.files[0]);
           e.target.value = "";
         }}
       />
@@ -203,7 +203,21 @@ function Stage() {
   const frame = useStore(vf.playingFrame);
   const index = useStore((s) => s.playIndex);
 
-  const still = useStore((s) => s.previews[frame?.t]);
+  // A grid frame under the pointer takes the loop's place.
+  const peekT = useStore((s) => s.peekT);
+  const peekThumb = useStore(
+    (s) => s.frames.find((f) => f.t === s.peekT)?.thumb
+  );
+  const shownT = peekT ?? frame?.t;
+  const still = useStore((s) => s.previews[shownT]);
+  const src = still ?? (peekT != null ? peekThumb : frame?.thumb);
+
+  // Wait a moment, so sweeping across the grid doesn't queue a seek per tile.
+  useEffect(() => {
+    if (peekT == null) return;
+    const id = setTimeout(() => vf.loadPreview(peekT), 150);
+    return () => clearTimeout(id);
+  }, [peekT]);
 
   // Fetch this frame and the next few before they're due.
   useEffect(() => {
@@ -251,7 +265,7 @@ function Stage() {
   };
 
   return (
-    <section className="flex min-h-0 min-w-0 flex-col items-center gap-3 bg-muted/30 p-4">
+    <section className="order-1 flex h-[65svh] min-h-0 min-w-0 flex-col items-center gap-3 bg-muted/30 p-4 lg:order-none lg:h-auto">
       {/* The largest box of the frame's shape that fits both ways. */}
       <div className="grid min-h-0 w-full flex-1 place-items-center [container-type:size]">
         <div
@@ -261,9 +275,9 @@ function Stage() {
             aspectRatio: aspect,
           }}
         >
-          {frame ? (
+          {src ? (
             <img
-              src={still ?? frame.thumb}
+              src={src}
               alt="Preview"
               draggable={false}
               onPointerDown={onPointerDown}
@@ -279,9 +293,11 @@ function Stage() {
           )}
         </div>
       </div>
-      {cropped && frame && (
-        <p className="text-center text-xs text-muted-foreground">
-          Drag to move the crop
+      {(peekT != null || (cropped && frame)) && (
+        <p className="text-center text-xs text-muted-foreground tabular-nums">
+          {peekT != null
+            ? `Looking at ${fmtTime(peekT)}. Click to pick it.`
+            : "Drag to move the crop"}
         </p>
       )}
       <div className="flex w-full max-w-sm items-center gap-2">
@@ -469,6 +485,7 @@ function TimingSettings() {
   const defaultHold = useStore((s) => s.defaultHold);
   const repeat = useStore((s) => s.repeat);
   const format = useStore((s) => s.exportFormat);
+  const videoLoops = useStore((s) => s.videoLoops);
   return (
     <Section title="Timing">
       <Row label="Each frame holds" htmlFor="default-hold">
@@ -478,6 +495,31 @@ function TimingSettings() {
           onCommit={vf.setDefaultHold}
         />
       </Row>
+      {(format === "mp4" || format === "webm") && (
+        <Row label="Video plays the loop">
+          <Select
+            value={String(videoLoops)}
+            onValueChange={(v) => vf.set({ videoLoops: Number(v) })}
+          >
+            <SelectTrigger
+              size="sm"
+              className="w-32"
+              aria-label="Video plays the loop"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {[...new Set([1, 2, 3, 5, 10, videoLoops])]
+                .sort((a, b) => a - b)
+                .map((n) => (
+                  <SelectItem key={n} value={String(n)}>
+                    {n === 1 ? "Once" : `${n} times`}
+                  </SelectItem>
+                ))}
+            </SelectContent>
+          </Select>
+        </Row>
+      )}
       {format === "gif" && (
         <Row label="GIF repeats">
           <Select
@@ -505,6 +547,14 @@ function ExportSettings() {
   const exporting = useStore((s) => s.exporting);
   const last = useStore((s) => s.lastExport);
   const count = useStore((s) => s.timeline.length);
+  const source = useStore((s) => s.source);
+  const widths = [
+    ...new Set([
+      ...vf.WIDTHS,
+      width,
+      ...(source ? [vf.fullWidth(source)] : []),
+    ]),
+  ].sort((a, b) => a - b);
   return (
     <Section title="Export">
       <div className="flex gap-2">
@@ -516,9 +566,9 @@ function ExportSettings() {
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="gif">GIF</SelectItem>
             <SelectItem value="mp4">MP4</SelectItem>
             <SelectItem value="webm">WebM</SelectItem>
+            <SelectItem value="gif">GIF</SelectItem>
             <SelectItem value="png">PNG (zip)</SelectItem>
           </SelectContent>
         </Select>
@@ -530,7 +580,7 @@ function ExportSettings() {
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {[360, 540, 720, 1080].map((w) => (
+            {widths.map((w) => (
               <SelectItem key={w} value={String(w)}>
                 {w} px wide
               </SelectItem>
@@ -544,7 +594,14 @@ function ExportSettings() {
           ? `Exporting ${Math.round(exporting.progress * 100)}%`
           : `Export ${{ webm: "WebM", png: "PNGs" }[format] || format.toUpperCase()}`}
       </Button>
-      {exporting && <Progress value={exporting.progress * 100} />}
+      {exporting && (
+        <div className="flex items-center gap-2">
+          <Progress value={exporting.progress * 100} className="flex-1" />
+          <Button variant="ghost" size="xs" onClick={vf.cancelExport}>
+            Cancel
+          </Button>
+        </div>
+      )}
       {last && !exporting && (
         <a
           href={last.url}
@@ -560,7 +617,7 @@ function ExportSettings() {
 
 function Tools() {
   return (
-    <aside className="flex min-h-0 min-w-0 flex-col border-l bg-card">
+    <aside className="order-4 flex min-h-0 min-w-0 flex-col border-t bg-card lg:order-none lg:border-t-0 lg:border-l">
       <FileBar />
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="flex flex-col gap-5 p-4">
@@ -583,7 +640,7 @@ function EmptyState() {
   const error = useStore((s) => s.error);
   const inputRef = useRef(null);
   return (
-    <div className="grid place-items-center border-r p-6">
+    <div className="order-first grid min-h-[60svh] place-items-center p-6 lg:order-none lg:min-h-0 lg:border-r">
       <div className="flex max-w-sm flex-col items-center gap-4 rounded-xl border border-dashed p-10 text-center">
         <div className="grid size-12 place-items-center rounded-full bg-muted">
           {loading ? (
@@ -624,6 +681,10 @@ function FrameTile({ frame, number, moving, aspect, onClick }) {
     <button
       type="button"
       onClick={onClick}
+      onPointerEnter={(e) => e.pointerType === "mouse" && vf.peek(frame.t)}
+      onPointerLeave={() => vf.peek(null)}
+      onFocus={(e) => e.target.matches(":focus-visible") && vf.peek(frame.t)}
+      onBlur={() => vf.peek(null)}
       data-frame-id={frame.id}
       // Skips layout and paint off screen. The padding keeps the focus ring
       // inside the box that content-visibility clips to.
@@ -684,10 +745,10 @@ function Frames() {
     motionThreshold: threshold,
   });
   const numbers = new Map();
-  timeline.forEach(
-    (it, i) =>
-      it.frameId && !numbers.has(it.frameId) && numbers.set(it.frameId, i + 1)
-  );
+  for (const f of visible) {
+    const i = timeline.findIndex((it) => vf.isPicked(f, [it]));
+    if (i >= 0) numbers.set(f.id, i + 1);
+  }
 
   const onClick = (frame) => (e) => {
     if (e.shiftKey && lastClicked.current)
@@ -697,7 +758,7 @@ function Frames() {
   };
 
   return (
-    <main className="flex min-h-0 min-w-0 flex-col border-r">
+    <main className="order-3 flex h-[60svh] min-h-0 min-w-0 flex-col border-t lg:order-none lg:h-auto lg:border-t-0 lg:border-r">
       <ScrollArea className="min-h-0 flex-1">
         <div className="grid grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-3 p-4">
           {visible.map((f) => (
@@ -779,7 +840,7 @@ function TimelineCell({
         // Stops the browser starting a reorder drag from the handle.
         onMouseDown={(e) => e.preventDefault()}
         onClick={(e) => e.stopPropagation()}
-        className={`absolute inset-y-0 right-0 w-2 cursor-ew-resize ${selected ? "bg-primary" : "hover:bg-primary/60"}`}
+        className={`absolute inset-y-0 right-0 w-2 cursor-ew-resize touch-none ${selected ? "bg-primary" : "hover:bg-primary/60"}`}
       />
     </div>
   );
@@ -799,7 +860,7 @@ async function saveFrame(id) {
 function SelectedControls({ item, index }) {
   const hold = useStore((s) => vf.holdOf(item, s));
   return (
-    <div className="flex items-center gap-2 text-sm">
+    <div className="flex flex-wrap items-center gap-2 text-sm">
       <span className="text-muted-foreground tabular-nums">
         Frame {index + 1} · {fmtTime(item.t)}
       </span>
@@ -896,8 +957,19 @@ function Timeline() {
   const seconds =
     Math.ceil(timeline.reduce((a, it) => a + vf.holdOf(it), 0)) + 1;
 
+  const canUndo = useStore((s) => s.past.length > 0);
+  const canRedo = useStore((s) => s.future.length > 0);
+
   useEffect(() => {
     const onKey = (e) => {
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        e.key.toLowerCase() === "z" &&
+        !e.target.closest("input, textarea")
+      ) {
+        e.preventDefault();
+        return e.shiftKey ? vf.redo() : vf.undo();
+      }
       // A focused control that used the key (slider, toggle group) wins.
       if (e.defaultPrevented) return;
       if (!selectedId || e.target.closest("input, textarea, [role=listbox]"))
@@ -922,7 +994,7 @@ function Timeline() {
   }, [selectedId]);
 
   return (
-    <footer className="col-span-3 flex flex-col gap-2 border-t bg-card px-4 pt-3 pb-2">
+    <footer className="order-2 flex min-w-0 flex-col gap-2 border-t bg-card px-4 pt-3 pb-2 lg:order-none lg:col-span-3">
       <div className="flex min-h-8 flex-wrap items-center gap-x-4 gap-y-2">
         <div className="text-sm">
           <span className="font-medium">Timeline</span>
@@ -938,6 +1010,22 @@ function Timeline() {
           <span className="hidden text-xs text-muted-foreground lg:inline">
             Drag to reorder · drag a frame's right edge to hold it longer
           </span>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={vf.undo}
+            disabled={!canUndo}
+          >
+            Undo
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={vf.redo}
+            disabled={!canRedo}
+          >
+            Redo
+          </Button>
           <Button
             variant="ghost"
             size="sm"
@@ -971,8 +1059,8 @@ function Timeline() {
           >
             {timeline.length === 0 && (
               <span className="px-3 text-sm text-muted-foreground">
-                Click frames above to add them here. A wider frame stays on
-                screen longer.
+                Click a frame to add it here. A wider frame stays on screen
+                longer.
               </span>
             )}
             {timeline.map((it, i) => (
@@ -1022,7 +1110,7 @@ function useFileDrop() {
       const files = [...e.dataTransfer.files];
       const video = files.find((f) => f.type.startsWith("video/"));
       const json = files.find((f) => f.name.endsWith(".json"));
-      if (!video && json) openProject(json);
+      if (!video && json) openTimeline(json);
       else openFile(video ?? files[0]);
     };
     window.addEventListener("dragenter", enter);
@@ -1041,10 +1129,18 @@ function useFileDrop() {
 
 export default function App() {
   const dropping = useFileDrop();
+  const restored = useStore((s) => s.restored);
+  useEffect(() => {
+    if (restored)
+      toast(`Brought back your ${restored} frames`, {
+        action: { label: "Start over", onClick: vf.clearTimeline },
+      });
+  }, [restored]);
   return (
     <TooltipProvider>
       <CropPosition />
-      <div className="grid h-svh grid-cols-[clamp(340px,28vw,560px)_minmax(0,1fr)_300px] grid-rows-[minmax(0,1fr)_auto] bg-background text-foreground">
+      {/* Three columns from 1024px; below that one scrolling column, preview first. */}
+      <div className="flex min-h-svh flex-col bg-background text-foreground lg:grid lg:h-svh lg:grid-cols-[clamp(340px,28vw,560px)_minmax(0,1fr)_300px] lg:grid-rows-[minmax(0,1fr)_auto]">
         <Frames />
         <Stage />
         <Tools />

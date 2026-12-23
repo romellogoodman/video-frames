@@ -20,9 +20,13 @@ Pick the frames you want, set how long each one holds, and export them as a GIF,
 - **Crop**: square, 4:5, 9:16 or 16:9; drag the preview to move it
 - **Playback**: loop, ping-pong or reverse
 - **Timing**: one hold for every frame, or set them one at a time
+- **Undo and redo**: `⌘Z` / `⌘⇧Z` for timeline changes
+- **Autosave**: your picks and settings come back when you open the same video again
+- **Peek**: hover a frame to see it large before picking it
+- **Repeat**: write the loop into an MP4 or WebM several times
 - **Nudge**: move a picked frame earlier or later by single video frames
-- **Export**: GIF, MP4, WebM, a zip of PNGs with their timings, or one frame as a PNG, up to 1080 px wide
-- **Project files**: **Save JSON** keeps your picks, timing, crop and export settings; open the same video, then **Load JSON**
+- **Export**: GIF, MP4, WebM, a zip of PNGs with their timings, or one frame as a PNG, at the video's own width by default; a running export can be cancelled
+- **Timeline files**: **Export timeline** saves your picks, timing, crop and export settings as JSON; open the same video, then **Import timeline**
 
 MP4 and WebM need a browser with WebCodecs. iPhone `.mov` (HEVC) files play in Chrome and Safari on a Mac, not in Firefox.
 

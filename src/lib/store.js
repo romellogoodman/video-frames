@@ -20,6 +20,16 @@ export const CROPS = {
   "16:9": 16 / 9,
 };
 export const MIN_HOLD = 0.02;
+export const WIDTHS = [360, 540, 720, 1080];
+const MAX_PIXELS = 1920 * 1080; // what the MP4 encoder settings allow
+
+// The widest export that keeps the video's own detail.
+export const fullWidth = (source) =>
+  Math.round(
+    (source.width *
+      Math.min(1, Math.sqrt(MAX_PIXELS / (source.width * source.height)))) /
+      2
+  ) * 2;
 
 const initial = {
   source: null, // { name, url, duration, width, height, fps }
@@ -31,7 +41,14 @@ const initial = {
   previews: {}, // full-size stills for the preview, keyed by t
   hideMotion: true,
   motionThreshold: 6,
-  timeline: [], // { id, frameId, t, thumb, hold } — hold null means defaultHold
+  // { id, from, t, thumb, hold }. from is the time of the grid frame it was
+  // picked from (kept through nudges, so the grid stays marked); hold null
+  // means defaultHold.
+  timeline: [],
+  past: [], // earlier timelines, for undo
+  future: [], // undone timelines, for redo
+  restored: 0, // frames brought back from the last session with this video
+  peekT: null, // a grid frame being looked at, shown in place of the loop
   selectedId: null,
   defaultHold: 0.4,
   crop: "original",
@@ -40,8 +57,9 @@ const initial = {
   playing: true, // whether the preview is running
   playIndex: 0, // position in sequence() the preview is showing
   repeat: 0, // GIF: 0 forever, -1 once, n times
-  exportFormat: "gif", // gif | mp4 | webm | png (a zip of PNGs)
-  exportWidth: 540,
+  videoLoops: 1, // MP4 and WebM: how many times the loop plays
+  exportFormat: "mp4", // gif | mp4 | webm | png (a zip of PNGs)
+  exportWidth: 1080,
   exporting: null, // { progress }
   lastExport: null, // { url, name, bytes, format, width, height, frames, duration }
 };
@@ -66,7 +84,90 @@ export function set(patch) {
   else if ("crop" in patch && patch.crop !== state.crop)
     patch = { ...patch, cropOffset: { x: 0, y: 0 } };
   state = { ...state, ...patch };
+  if (autosaveKey && SAVED.some((k) => k in patch)) autosave();
   listeners.forEach((l) => l());
+}
+
+// ---------- undo & autosave ----------
+
+let lastEdit = { key: null, at: 0 };
+
+// set() for timeline changes, so they can be undone. Edits with the same key in
+// quick succession (dragging a hold) undo as one.
+function edit(patch, key) {
+  const before = state.timeline;
+  set(patch);
+  if (state.timeline === before) return;
+  const now = Date.now();
+  const merge = key && key === lastEdit.key && now - lastEdit.at < 600;
+  lastEdit = { key, at: now };
+  set((s) => ({
+    past: merge ? s.past : [...s.past.slice(-99), before],
+    future: [],
+  }));
+}
+
+export function undo() {
+  const { past, future, timeline } = state;
+  if (!past.length) return;
+  lastEdit = { key: null, at: 0 };
+  set({
+    timeline: past.at(-1),
+    past: past.slice(0, -1),
+    future: [timeline, ...future],
+  });
+}
+
+export function redo() {
+  const { past, future, timeline } = state;
+  if (!future.length) return;
+  lastEdit = { key: null, at: 0 };
+  set({
+    timeline: future[0],
+    past: [...past, timeline],
+    future: future.slice(1),
+  });
+}
+
+// Each video's picks and settings are kept in localStorage, so a reload or
+// opening another video loses nothing. Off until that video has been restored.
+let autosaveKey = null;
+const SAVED = [
+  "timeline",
+  "defaultHold",
+  "playback",
+  "repeat",
+  "videoLoops",
+  "crop",
+  "cropOffset",
+  "exportWidth",
+  "exportFormat",
+];
+
+function autosave() {
+  try {
+    const data = { ...timelineData(), exportFormat: state.exportFormat };
+    localStorage.setItem(autosaveKey, JSON.stringify(data));
+  } catch {
+    // Storage full or blocked: the session still works, it just isn't kept.
+  }
+}
+
+async function restore(source) {
+  const key = `video-frames:${source.name}:${source.duration.toFixed(2)}:${source.width}x${source.height}`;
+  try {
+    const saved = JSON.parse(localStorage.getItem(key));
+    if (saved) {
+      const count = await importTimeline(saved);
+      if (state.source !== source) return;
+      if (["mp4", "webm", "gif", "png"].includes(saved.exportFormat))
+        set({ exportFormat: saved.exportFormat });
+      set({ restored: count, past: [], future: [] });
+    }
+  } catch {
+    // A damaged entry is ignored and overwritten by the next change.
+  }
+  if (state.source === source) autosaveKey = key;
 }
 
 function subscribe(l) {
@@ -105,6 +206,8 @@ let pullToken = 0;
 
 export async function loadVideo(src, name) {
   cancelPull();
+  cancelExport();
+  autosaveKey = null;
   if (src instanceof File || src instanceof Blob) {
     name = name || src.name || "video";
     src = URL.createObjectURL(src);
@@ -116,7 +219,13 @@ export async function loadVideo(src, name) {
   try {
     const info = await withVideo(() => openVideo(src));
     const source = { name, url: src, ...info };
-    set({ source, loading: false, pullFps: suggestedFps(info.duration) });
+    set({
+      source,
+      loading: false,
+      pullFps: suggestedFps(info.duration),
+      exportWidth: fullWidth(source),
+    });
+    await restore(source);
     await pullFrames();
     return source;
   } catch (e) {
@@ -131,11 +240,21 @@ export async function pullFrames(fps = state.pullFps) {
   const token = ++pullToken;
   const rate = fps === "all" ? source.fps : fps;
   const total = frameCountFor(fps);
+  // Keep thumbnails that the timeline, or an undo step, still shows.
+  const inUse = new Set(
+    [state.timeline, ...state.past, ...state.future]
+      .flat()
+      .map((it) => it.thumb)
+  );
   state.frames.forEach((f) => {
-    if (!state.timeline.some((it) => it.thumb === f.thumb))
-      URL.revokeObjectURL(f.thumb);
+    if (!inUse.has(f.thumb)) URL.revokeObjectURL(f.thumb);
   });
-  set({ pullFps: fps, frames: [], pull: { running: true, done: 0, total } });
+  set({
+    pullFps: fps,
+    frames: [],
+    peekT: null,
+    pull: { running: true, done: 0, total },
+  });
   const batch = [];
   for (let i = 0; i < total; i++) {
     if (token !== pullToken) return;
@@ -166,10 +285,20 @@ export async function loadPreview(t) {
   try {
     const url = await withVideo((v) => grabStill(v, t));
     if (state.source !== source) return URL.revokeObjectURL(url);
-    set((s) => ({ previews: { ...s.previews, [t]: url } }));
+    const previews = { ...state.previews, [t]: url };
+    // Each still is a few hundred KB; keep the newest 200.
+    for (const old of Object.keys(previews).slice(0, -200)) {
+      URL.revokeObjectURL(previews[old]);
+      delete previews[old];
+    }
+    set({ previews });
   } finally {
     loadingPreviews.delete(key);
   }
+}
+
+export function peek(t) {
+  if (t !== state.peekT) set({ peekT: t });
 }
 
 export function cancelPull() {
@@ -194,32 +323,44 @@ function insertByTime(timeline, item) {
   return [...timeline.slice(0, at), item, ...timeline.slice(at)];
 }
 
+const sameTime = (a, b) => a != null && Math.abs(a - b) < 0.001;
+
+export const isPicked = (frame, timeline = state.timeline) =>
+  timeline.some((it) => sameTime(it.from, frame.t));
+
+const framesById = (ids, s = state) =>
+  [].concat(ids).flatMap((id) => s.frames.find((f) => f.id === id) ?? []);
+
 export function pick(frameIds) {
-  const ids = [].concat(frameIds);
-  set((s) => {
+  edit((s) => {
     let timeline = s.timeline;
-    for (const id of ids) {
-      const f = s.frames.find((x) => x.id === id);
-      if (!f || timeline.some((it) => it.frameId === id)) continue;
+    for (const f of framesById(frameIds, s)) {
+      if (isPicked(f, timeline)) continue;
       timeline = insertByTime(timeline, {
         id: uid("c"),
-        frameId: f.id,
+        from: f.t,
         t: f.t,
         thumb: f.thumb,
         hold: null,
       });
     }
-    return { timeline };
+    return timeline === s.timeline ? {} : { timeline };
   });
 }
 
 export function unpick(frameIds) {
-  const ids = new Set([].concat(frameIds));
-  set((s) => ({ timeline: s.timeline.filter((it) => !ids.has(it.frameId)) }));
+  const frames = framesById(frameIds);
+  edit((s) => {
+    const timeline = s.timeline.filter(
+      (it) => !frames.some((f) => sameTime(it.from, f.t))
+    );
+    return timeline.length === s.timeline.length ? {} : { timeline };
+  });
 }
 
 export function togglePick(frameId) {
-  if (state.timeline.some((it) => it.frameId === frameId)) unpick(frameId);
+  const [frame] = framesById(frameId);
+  if (frame && isPicked(frame)) unpick(frameId);
   else pick(frameId);
 }
 
@@ -261,7 +402,8 @@ export function pickPauses(minSeconds = 1.5) {
 }
 
 export function clearTimeline() {
-  set({ timeline: [], selectedId: null });
+  if (!state.timeline.length) return;
+  edit({ timeline: [], selectedId: null });
 }
 
 export function select(id) {
@@ -274,9 +416,12 @@ export function holdOf(item, s = state) {
 
 export function setHold(id, seconds) {
   const hold = seconds == null ? null : Math.max(MIN_HOLD, round2(seconds));
-  set((s) => ({
-    timeline: s.timeline.map((it) => (it.id === id ? { ...it, hold } : it)),
-  }));
+  edit(
+    (s) => ({
+      timeline: s.timeline.map((it) => (it.id === id ? { ...it, hold } : it)),
+    }),
+    `hold:${id}`
+  );
 }
 
 export function setDefaultHold(seconds) {
@@ -284,9 +429,9 @@ export function setDefaultHold(seconds) {
 }
 
 export function moveItem(id, toIndex) {
-  set((s) => {
+  edit((s) => {
     const from = s.timeline.findIndex((it) => it.id === id);
-    if (from < 0) return {};
+    if (from < 0 || from === toIndex) return {};
     const timeline = [...s.timeline];
     const [item] = timeline.splice(from, 1);
     timeline.splice(Math.max(0, Math.min(toIndex, timeline.length)), 0, item);
@@ -295,10 +440,10 @@ export function moveItem(id, toIndex) {
 }
 
 export function duplicate(id) {
-  set((s) => {
+  edit((s) => {
     const i = s.timeline.findIndex((it) => it.id === id);
     if (i < 0) return {};
-    const copy = { ...s.timeline[i], id: uid("c"), frameId: null };
+    const copy = { ...s.timeline[i], id: uid("c"), from: null };
     const timeline = [...s.timeline];
     timeline.splice(i + 1, 0, copy);
     return { timeline, selectedId: copy.id };
@@ -306,7 +451,7 @@ export function duplicate(id) {
 }
 
 export function remove(id) {
-  set((s) => ({
+  edit((s) => ({
     timeline: s.timeline.filter((it) => it.id !== id),
     selectedId: s.selectedId === id ? null : s.selectedId,
   }));
@@ -322,11 +467,14 @@ export async function nudge(id, steps) {
     Math.min(item.t + steps / fps, duration - 0.05)
   );
   const { url } = await withVideo((v) => grabThumb(v, t));
-  set((s) => ({
-    timeline: s.timeline.map((it) =>
-      it.id === id ? { ...it, t, thumb: url, frameId: null } : it
-    ),
-  }));
+  edit(
+    (s) => ({
+      timeline: s.timeline.map((it) =>
+        it.id === id ? { ...it, t, thumb: url } : it
+      ),
+    }),
+    `nudge:${id}`
+  );
 }
 
 // ---------- playback & export ----------
@@ -399,11 +547,11 @@ export function advance() {
 export const play = () => set({ playing: true });
 export const pause = () => set({ playing: false });
 
-// ---------- project files ----------
+// ---------- timeline files ----------
 
 // The picked frames and how they play, as plain data. The video itself isn't
 // included: open it first, then load this onto it.
-export function projectData() {
+export function timelineData() {
   const { source, timeline } = state;
   if (!source) throw new Error("Open a video first.");
   return {
@@ -419,35 +567,37 @@ export function projectData() {
       defaultHold: state.defaultHold,
       playback: state.playback,
       repeat: state.repeat,
+      videoLoops: state.videoLoops,
       crop: state.crop,
       cropOffset: state.cropOffset,
       exportWidth: state.exportWidth,
     },
     // In timeline order. hold null means settings.defaultHold.
-    frames: timeline.map((it) => ({ t: it.t, hold: it.hold })),
+    // from is only written when it differs from t (nudged or duplicated).
+    frames: timeline.map(({ t, hold, from }) =>
+      from === t ? { t, hold } : { t, hold, from }
+    ),
   };
 }
 
-export function saveProject({ download = true } = {}) {
-  const data = projectData();
+export function exportTimeline({ download = true } = {}) {
+  const data = timelineData();
   if (download) {
     const json = JSON.stringify(data, null, 2) + "\n";
     const url = URL.createObjectURL(
       new Blob([json], { type: "application/json" })
     );
-    saveFile(url, `${baseName()}-frames.json`);
+    saveFile(url, `${baseName()}-timeline-${state.playback}.json`);
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
   return data;
 }
 
 // Replace the timeline with a saved one. Takes the object or its JSON text.
-export async function loadProject(input) {
+export async function importTimeline(input) {
   const { source } = state;
-  if (!source) throw new Error("Open the video first, then load its JSON.");
-  if (state.pull.running)
-    throw new Error("Wait for the frames to finish pulling.");
-
+  if (!source)
+    throw new Error("Open the video first, then import its timeline.");
   let data = input;
   if (typeof input === "string") {
     try {
@@ -461,19 +611,20 @@ export async function loadProject(input) {
     f.t >= 0 &&
     (f.hold == null || Number.isFinite(f.hold));
   if (data?.version !== 1 || !data.frames?.every?.(valid))
-    throw new Error("That isn't a frames file saved from this app.");
+    throw new Error("That isn't a timeline file from this app.");
   if (data.frames.some((f) => f.t > source.duration))
     throw new Error("That file has frames past the end of this video.");
 
   const timeline = [];
-  for (const { t, hold } of data.frames) {
+  for (const item of data.frames) {
+    const { t, hold } = item;
     const pulled = state.frames.find((f) => Math.abs(f.t - t) < 0.001);
     const thumb =
       pulled?.thumb ?? (await withVideo((v) => grabThumb(v, t))).url;
     if (state.source !== source) return 0; // another video was opened
     timeline.push({
       id: uid("c"),
-      frameId: pulled?.id ?? null,
+      from: "from" in item ? item.from : t,
       t,
       thumb,
       hold: hold == null ? null : Math.max(MIN_HOLD, round2(hold)),
@@ -488,47 +639,73 @@ export async function loadProject(input) {
   if (["loop", "pingpong", "reverse"].includes(s.playback))
     patch.playback = s.playback;
   if (Number.isInteger(s.repeat)) patch.repeat = s.repeat;
+  if (Number.isInteger(s.videoLoops))
+    patch.videoLoops = Math.max(1, Math.min(20, s.videoLoops));
   if (Object.hasOwn(CROPS, s.crop)) {
     patch.crop = s.crop;
     patch.cropOffset = s.cropOffset;
   }
-  if ([360, 540, 720, 1080].includes(s.exportWidth))
+  if (
+    Number.isInteger(s.exportWidth) &&
+    s.exportWidth >= WIDTHS[0] &&
+    s.exportWidth <= 1920
+  )
     patch.exportWidth = s.exportWidth;
-  set(patch);
+  edit(patch);
   return timeline.length;
 }
 
 // ---------- export ----------
 
+let cancelled = false;
+
+export function cancelExport() {
+  if (state.exporting) cancelled = true;
+}
+
+// Resolves to null if the export is cancelled.
 export async function exportAnimation({ download = true } = {}) {
   const seq = sequence();
   if (!seq.length) throw new Error("Pick some frames first.");
+  if (state.exporting) throw new Error("An export is already running.");
   const { exportFormat: format, exportWidth: width, crop, repeat } = state;
+  // A video file plays once, so repeats are written into it.
+  const loops = format === "mp4" || format === "webm" ? state.videoLoops : 1;
+  const frames = Array.from({ length: loops }, () => seq).flat();
+  const stop = () => {
+    if (cancelled) throw new Error("Export cancelled.");
+  };
+  cancelled = false;
   set({ exporting: { progress: 0 }, error: null });
   try {
-    const onProgress = (progress) => set({ exporting: { progress } });
+    const onProgress = (progress) => {
+      stop();
+      set({ exporting: { progress } });
+    };
     const aspect = { aspect: CROPS[crop], offset: state.cropOffset };
     const opts = { width, aspect, repeat, onProgress };
     const exporter =
       { mp4: exportMp4, webm: exportWebm, png: exportPngZip }[format] ||
       exportGif;
-    const { blob, width: w, height: h } = await exporter(seq, opts);
+    const { blob, width: w, height: h } = await exporter(frames, opts);
+    stop();
     if (state.lastExport) URL.revokeObjectURL(state.lastExport.url);
     const lastExport = {
       url: URL.createObjectURL(blob),
-      name: `${baseName()}-${seq.length}f.${format === "png" ? "zip" : format}`,
+      name: `${baseName()}-${seq.length}f-${state.playback}.${format === "png" ? "zip" : format}`,
       bytes: blob.size,
       format,
       width: w,
       height: h,
-      frames: seq.length,
-      duration: round2(seq.reduce((sum, f) => sum + f.hold, 0)),
+      frames: frames.length,
+      duration: round2(frames.reduce((sum, f) => sum + f.hold, 0)),
     };
     set({ exporting: null, lastExport });
     if (download) saveFile(lastExport.url, lastExport.name);
     return lastExport;
   } catch (e) {
-    set({ exporting: null, error: e.message });
+    set({ exporting: null, error: cancelled ? null : e.message });
+    if (cancelled) return null;
     throw e;
   }
 }

@@ -1,4 +1,4 @@
-# video-frames
+# videoframes
 
 A browser app that pulls frames out of a video, lets you pick and time them, and exports a GIF, MP4, WebM or PNGs. It started from a clip of layered paper rainbow arcs being lifted off one by one, and that clip is still the test case.
 
@@ -23,4 +23,4 @@ A browser app that pulls frames out of a video, lets you pick and time them, and
 
 ## Deploy
 
-Vercel is connected to GitHub, so pushing to `main` deploys https://video-frames.romellogoodman.com. Treat a push to `main` as a release.
+Vercel is connected to GitHub, so pushing to `main` deploys https://videoframes.romellogoodman.com. Treat a push to `main` as a release.

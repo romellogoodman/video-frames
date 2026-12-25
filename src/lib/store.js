@@ -154,7 +154,7 @@ function autosave() {
 }
 
 async function restore(source) {
-  const key = `video-frames:${source.name}:${source.duration.toFixed(2)}:${source.width}x${source.height}`;
+  const key = `videoframes:${source.name}:${source.duration.toFixed(2)}:${source.width}x${source.height}`;
   try {
     const saved = JSON.parse(localStorage.getItem(key));
     if (saved) {

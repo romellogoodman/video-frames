@@ -57,7 +57,7 @@ const frameIds = (sel) => {
 
 const api = {
   help() {
-    return `vf — drive the video-frames app
+    return `vf — drive the videoframes app
   load(url | File)             load a video (same-origin URL or File); pulls frames at the suggested rate
   pull(fps)                    re-pull at 0.5 | 1 | 2 | 5 | 10 | "all"; resolves when done
   frames({ all })              list frames { id, t, motion, moving, picked } (visible ones unless all)

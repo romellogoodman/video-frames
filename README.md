@@ -1,8 +1,8 @@
-# video-frames
+# videoframes
 
 A browser tool that pulls frames out of a video and times them into a loop.
 
-[video-frames.romellogoodman.com](https://video-frames.romellogoodman.com)
+[videoframes.romellogoodman.com](https://videoframes.romellogoodman.com)
 
 Pick the frames you want, set how long each one holds, and export them as a GIF, MP4, WebM or PNGs. Everything runs in your browser; the video is never uploaded.
 
